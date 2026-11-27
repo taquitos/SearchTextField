@@ -4,7 +4,7 @@ import PackageDescription
 let package = Package(
     name: "SearchTextField",
     platforms: [
-        .iOS(.v14),
+        .iOS("26.0"),
     ],
     products: [
         // Products define the executables and libraries a package produces, and make them visible to other packages.
@@ -22,6 +22,10 @@ let package = Package(
             name: "SearchTextField",
             exclude: [],
             resources: []
+        ),
+        .testTarget(
+            name: "SearchTextFieldTests",
+            dependencies: ["SearchTextField"]
         ),
    ]
 )

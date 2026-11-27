@@ -30,14 +30,14 @@ SearchTextField supports two different modes: the classic dropdown list (by defa
   # s.screenshots     = "www.example.com/screenshots_1", "www.example.com/screenshots_2"
   s.license          = 'MIT'
   s.author           = { "Alejandro Pasccon" => "apasccon@gmail.com" }
-  s.source           = { :git => "https://github.com/apasccon/SearchTextField.git", :tag => s.version.to_s }
+  s.source           = { :git => "https://github.com/taquitos/SearchTextField.git", :branch => "codex/glass-search-results" }
   # s.social_media_url = 'https://twitter.com/<TWITTER_USERNAME>'
 
-  s.ios.deployment_target = '9.0'
+  s.ios.deployment_target = '26.0'
 
   s.user_target_xcconfig = { 'ALWAYS_EMBED_SWIFT_STANDARD_LIBRARIES' => '$(inherited)' }
 
-  s.source_files = 'SearchTextField/Classes/**/*'
+  s.source_files = 'Sources/SearchTextField/Classes/**/*.swift'
   #s.resource_bundles = {
   #  'SearchTextField' => ['SearchTextField/Assets/*.png']
   #}

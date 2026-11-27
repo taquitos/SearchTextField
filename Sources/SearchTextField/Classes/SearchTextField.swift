@@ -9,6 +9,7 @@
 import UIKit
 
 open class SearchTextField: UITextField {
+
     
     ////////////////////////////////////////////////////////////////////////
     // Public interface
@@ -32,6 +33,7 @@ open class SearchTextField: UITextField {
     open var theme = SearchTextFieldTheme.lightTheme() {
         didSet {
             tableView?.reloadData()
+            buildSearchTableView()
             
             if let placeholderColor = theme.placeholderColor {
                 if let placeholderString = placeholder {
@@ -46,7 +48,7 @@ open class SearchTextField: UITextField {
             }
         }
     }
-    
+
     /// Show the suggestions list without filter when the text field is focused
     open var startVisible = false
     
@@ -105,7 +107,12 @@ open class SearchTextField: UITextField {
             if inlineMode == true {
                 autocorrectionType = .no
                 spellCheckingType = .no
+                removeResultsListViews()
+            } else {
+                placeholderLabel?.removeFromSuperview()
+                placeholderLabel = nil
             }
+            setNeedsLayout()
         }
     }
     
@@ -137,15 +144,14 @@ open class SearchTextField: UITextField {
     // Private implementation
     
     fileprivate var tableView: UITableView?
-    fileprivate var shadowView: UIView?
-    fileprivate var direction: Direction = .down
+    weak var glassControl: GlassSearchField?
     fileprivate var fontConversionRate: CGFloat = 0.7
     fileprivate var keyboardFrame: CGRect?
     fileprivate var timer: Timer? = nil
     fileprivate var placeholderLabel: UILabel?
     fileprivate static let cellIdentifier = "APSearchTextFieldCell"
-    fileprivate let indicator = UIActivityIndicatorView(style: .gray)
-    fileprivate var maxTableViewSize: CGFloat = 0
+    fileprivate let indicator = UIActivityIndicatorView(style: .medium)
+    fileprivate var hasConfiguredTargets = false
     
     fileprivate var filteredResults = [SearchTextFieldItem]()
     fileprivate var filterDataSource = [SearchTextFieldItem]() {
@@ -162,25 +168,43 @@ open class SearchTextField: UITextField {
     fileprivate var currentInlineItem = ""
     
     deinit {
+        timer?.invalidate()
         NotificationCenter.default.removeObserver(self)
     }
     
     open override func willMove(toWindow newWindow: UIWindow?) {
         super.willMove(toWindow: newWindow)
-        tableView?.removeFromSuperview()
+
+        if window !== newWindow {
+            removeResultsListViews()
+        }
+        if newWindow == nil {
+            timer?.invalidate()
+            timer = nil
+            keyboardIsShowing = false
+            keyboardFrame = nil
+        }
     }
     
     override open func willMove(toSuperview newSuperview: UIView?) {
         super.willMove(toSuperview: newSuperview)
-        
-        self.addTarget(self, action: #selector(SearchTextField.textFieldDidChange), for: .editingChanged)
-        self.addTarget(self, action: #selector(SearchTextField.textFieldDidBeginEditing), for: .editingDidBegin)
-        self.addTarget(self, action: #selector(SearchTextField.textFieldDidEndEditing), for: .editingDidEnd)
-        self.addTarget(self, action: #selector(SearchTextField.textFieldDidEndEditingOnExit), for: .editingDidEndOnExit)
-        
-        NotificationCenter.default.addObserver(self, selector: #selector(SearchTextField.keyboardWillShow(_:)), name: UIResponder.keyboardWillShowNotification, object: nil)
-        NotificationCenter.default.addObserver(self, selector: #selector(SearchTextField.keyboardWillHide(_:)), name: UIResponder.keyboardWillHideNotification, object: nil)
-        NotificationCenter.default.addObserver(self, selector: #selector(SearchTextField.keyboardDidChangeFrame(_:)), name: UIResponder.keyboardDidChangeFrameNotification, object: nil)
+
+        guard newSuperview != nil, !hasConfiguredTargets else { return }
+        hasConfiguredTargets = true
+        addTarget(self, action: #selector(textFieldDidChange), for: .editingChanged)
+        addTarget(self, action: #selector(textFieldDidBeginEditing), for: .editingDidBegin)
+        addTarget(self, action: #selector(textFieldDidEndEditing), for: .editingDidEnd)
+        addTarget(self, action: #selector(textFieldDidEndEditingOnExit), for: .editingDidEndOnExit)
+        let center = NotificationCenter.default
+        center.addObserver(self, selector: #selector(keyboardWillShow(_:)), name: UIResponder.keyboardWillShowNotification, object: nil)
+        center.addObserver(self, selector: #selector(keyboardWillHide(_:)), name: UIResponder.keyboardWillHideNotification, object: nil)
+        center.addObserver(self, selector: #selector(keyboardDidChangeFrame(_:)), name: UIResponder.keyboardDidChangeFrameNotification, object: nil)
+        registerForTraitChanges([UITraitUserInterfaceStyle.self, UITraitAccessibilityContrast.self, UITraitPreferredContentSizeCategory.self]) {
+            (field: SearchTextField, _: UITraitCollection) in
+            guard field.isLiquidGlassResultsList else { return }
+            field.tableView?.reloadData()
+            field.redrawSearchTableView()
+        }
     }
     
     override open func layoutSubviews() {
@@ -196,42 +220,66 @@ open class SearchTextField: UITextField {
         indicator.hidesWhenStopped = true
         self.rightView = indicator
     }
-    
+
     override open func rightViewRect(forBounds bounds: CGRect) -> CGRect {
         var rightFrame = super.rightViewRect(forBounds: bounds)
         rightFrame.origin.x -= 5
         return rightFrame
     }
-    
-    // Create the filter table and shadow view
+
+    fileprivate var isLiquidGlassResultsList: Bool {
+        return glassControl != nil
+    }
+
+    fileprivate var liquidGlassTitleFont: UIFont {
+        return UIFont.preferredFont(forTextStyle: .headline, compatibleWith: traitCollection)
+    }
+
+    fileprivate var liquidGlassSubtitleFont: UIFont {
+        return UIFont.preferredFont(forTextStyle: .subheadline, compatibleWith: traitCollection)
+    }
+
+    fileprivate var liquidGlassRowHeight: CGFloat {
+        let titleFont = liquidGlassTitleFont
+        let subtitleFont = liquidGlassSubtitleFont
+        return max(44, ceil(titleFont.lineHeight + subtitleFont.lineHeight + 16))
+    }
+
+    fileprivate func removeResultsListViews() {
+        tableView?.removeFromSuperview()
+        glassControl?.displayResults(nil, height: 0)
+    }
+
     fileprivate func buildSearchTableView() {
-        guard let tableView = tableView, let shadowView = shadowView else {
-            self.tableView = UITableView(frame: CGRect.zero)
-            self.shadowView = UIView(frame: CGRect.zero)
-            buildSearchTableView()
-            return
+        let table = tableView ?? UITableView(frame: .zero, style: .plain)
+        tableView = table
+        table.dataSource = self
+        table.delegate = self
+        table.tableHeaderView = resultsListHeader
+        table.semanticContentAttribute = forceRightToLeft ? .forceRightToLeft : .unspecified
+        table.contentInsetAdjustmentBehavior = .never
+        table.clipsToBounds = true
+
+        if isLiquidGlassResultsList {
+            table.backgroundColor = .clear
+            table.isOpaque = false
+            table.layer.borderWidth = 0
+            table.layer.cornerRadius = 0
+            table.separatorColor = .separator
+            table.separatorInset = UIEdgeInsets(top: 0, left: 16, bottom: 0, right: 16)
+            table.contentInset = UIEdgeInsets(top: 0, left: 0, bottom: 6, right: 0)
+        } else {
+            table.backgroundColor = theme.bgColor
+            table.layer.borderWidth = theme.borderWidth > 0 ? theme.borderWidth : 0.5
+            table.layer.borderColor = theme.borderColor.cgColor
+            table.layer.cornerRadius = tableCornerRadius
+            table.separatorColor = theme.separatorColor
+            table.separatorInset = .zero
+            table.contentInset = .zero
         }
-        
-        tableView.layer.masksToBounds = true
-        tableView.layer.borderWidth = theme.borderWidth > 0 ? theme.borderWidth : 0.5
-        tableView.dataSource = self
-        tableView.delegate = self
-        tableView.separatorInset = UIEdgeInsets.zero
-        tableView.tableHeaderView = resultsListHeader
-        if forceRightToLeft {
-            tableView.semanticContentAttribute = .forceRightToLeft
-        }
-        
-        shadowView.backgroundColor = UIColor.lightText
-        shadowView.layer.shadowColor = UIColor.black.cgColor
-        shadowView.layer.shadowOffset = CGSize.zero
-        shadowView.layer.shadowOpacity = 1
-        
-        self.window?.addSubview(tableView)
-        
         redrawSearchTableView()
     }
-    
+
     fileprivate func buildPlaceholderLabel() {
         var newRect = self.placeholderRect(forBounds: self.bounds)
         var caretRect = self.caretRect(for: self.beginningOfDocument)
@@ -263,103 +311,80 @@ open class SearchTextField: UITextField {
         }
     }
     
-    // Re-set frames and theme colors
     fileprivate func redrawSearchTableView() {
-        if inlineMode {
-            tableView?.isHidden = true
+        guard let window, let table = tableView, !inlineMode, interactedWith, !filteredResults.isEmpty else {
+            removeResultsListViews()
             return
         }
-        
-        if let tableView = tableView {
-            guard let frame = self.superview?.convert(self.frame, to: nil) else { return }
-            
-            //TableViews use estimated cell heights to calculate content size until they
-            //  are on-screen. We must set this to the theme cell height to avoid getting an
-            //  incorrect contentSize when we have specified non-standard fonts and/or
-            //  cellHeights in the theme. We do it here to ensure updates to these settings
-            //  are recognized if changed after the tableView is created
-            tableView.estimatedRowHeight = theme.cellHeight
-            if self.direction == .down {
-                
-                var tableHeight: CGFloat = 0
-                if keyboardIsShowing, let keyboardHeight = keyboardFrame?.size.height {
-                    tableHeight = min((tableView.contentSize.height), (UIScreen.main.bounds.size.height - frame.origin.y - frame.height - keyboardHeight))
-                } else {
-                    tableHeight = min((tableView.contentSize.height), (UIScreen.main.bounds.size.height - frame.origin.y - frame.height))
-                }
-                
-                if maxResultsListHeight > 0 {
-                    tableHeight = min(tableHeight, CGFloat(maxResultsListHeight))
-                }
-                
-                // Set a bottom margin of 10p
-                if tableHeight < tableView.contentSize.height {
-                    tableHeight -= tableBottomMargin
-                }
-                
-                var tableViewFrame = CGRect(x: 0, y: 0, width: frame.size.width - 4, height: tableHeight)
-                tableViewFrame.origin = self.convert(tableViewFrame.origin, to: nil)
-                tableViewFrame.origin.x += 2 + tableXOffset
-                tableViewFrame.origin.y += frame.size.height + 2 + tableYOffset
-                self.tableView?.frame.origin = tableViewFrame.origin // Avoid animating from (0, 0) when displaying at launch
-                UIView.animate(withDuration: 0.2, animations: { [weak self] in
-                    self?.tableView?.frame = tableViewFrame
-                })
-                
-                var shadowFrame = CGRect(x: 0, y: 0, width: frame.size.width - 6, height: 1)
-                shadowFrame.origin = self.convert(shadowFrame.origin, to: nil)
-                shadowFrame.origin.x += 3
-                shadowFrame.origin.y = tableView.frame.origin.y
-                shadowView!.frame = shadowFrame
-            } else {
-                let tableHeight = min((tableView.contentSize.height), (UIScreen.main.bounds.size.height - frame.origin.y - theme.cellHeight))
-                UIView.animate(withDuration: 0.2, animations: { [weak self] in
-                    self?.tableView?.frame = CGRect(x: frame.origin.x + 2, y: (frame.origin.y - tableHeight), width: frame.size.width - 4, height: tableHeight)
-                    self?.shadowView?.frame = CGRect(x: frame.origin.x + 3, y: (frame.origin.y + 3), width: frame.size.width - 6, height: 1)
-                })
+
+        let fieldFrame = convert(bounds, to: window)
+        let width = isLiquidGlassResultsList ? fieldFrame.width : max(0, fieldFrame.width - 4)
+        let rowHeight = isLiquidGlassResultsList ? liquidGlassRowHeight : theme.cellHeight
+        table.estimatedRowHeight = rowHeight
+        table.bounds.size.width = width
+        table.layoutIfNeeded()
+
+        let visibleFrame = window.safeAreaLayoutGuide.layoutFrame
+        var bottom = visibleFrame.maxY
+        if keyboardIsShowing, let keyboardFrame {
+            let keyboard = window.windowScene.map { window.convert(keyboardFrame, from: $0.screen.coordinateSpace) } ?? keyboardFrame
+            if keyboard.maxX > fieldFrame.minX && keyboard.minX < fieldFrame.maxX {
+                bottom = min(bottom, keyboard.minY)
             }
-            
-            superview?.bringSubviewToFront(tableView)
-            superview?.bringSubviewToFront(shadowView!)
-            
-            if self.isFirstResponder {
-                superview?.bringSubviewToFront(self)
-            }
-            
-            tableView.layer.borderColor = theme.borderColor.cgColor
-            tableView.layer.cornerRadius = tableCornerRadius
-            tableView.separatorColor = theme.separatorColor
-            tableView.backgroundColor = theme.bgColor
-            
-            tableView.reloadData()
         }
+        let gap: CGFloat = isLiquidGlassResultsList ? 0 : 2
+        let belowY = fieldFrame.maxY + gap + tableYOffset
+        let aboveY = fieldFrame.minY - gap + tableYOffset
+        let below = max(0, bottom - belowY)
+        let above = max(0, aboveY - visibleFrame.minY)
+        let opensUp = !isLiquidGlassResultsList && below < rowHeight && above > below
+        let availableHeight = opensUp ? above : below
+        let desiredHeight = table.contentSize.height + table.contentInset.top + table.contentInset.bottom
+        let limit = maxResultsListHeight > 0 ? CGFloat(maxResultsListHeight) : CGFloat.greatestFiniteMagnitude
+        let height = min(desiredHeight, limit, max(0, availableHeight - (desiredHeight > availableHeight ? tableBottomMargin : 0)))
+        let frame = CGRect(x: fieldFrame.minX + 2 + tableXOffset,
+                           y: opensUp ? aboveY - height : belowY,
+                           width: width, height: height)
+        guard height > 0 else {
+            removeResultsListViews()
+            return
+        }
+
+        if let glassControl {
+            glassControl.displayResults(table, height: height)
+        } else {
+            if table.superview !== window { window.addSubview(table) }
+            table.frame = frame
+        }
+        table.isHidden = false
     }
-    
+
     // Handle keyboard events
     @objc open func keyboardWillShow(_ notification: Notification) {
         if !keyboardIsShowing && isEditing {
             keyboardIsShowing = true
-            keyboardFrame = ((notification as NSNotification).userInfo![UIResponder.keyboardFrameEndUserInfoKey] as! NSValue).cgRectValue
+            if let keyboardFrame = notification.userInfo?[UIResponder.keyboardFrameEndUserInfoKey] as? NSValue {
+                self.keyboardFrame = keyboardFrame.cgRectValue
+            }
             interactedWith = true
-            prepareDrawTableResult()
+            redrawSearchTableView()
         }
     }
     
     @objc open func keyboardWillHide(_ notification: Notification) {
         if keyboardIsShowing {
             keyboardIsShowing = false
-            direction = .down
+            keyboardFrame = nil
             redrawSearchTableView()
         }
     }
     
     @objc open func keyboardDidChangeFrame(_ notification: Notification) {
-        DispatchQueue.main.asyncAfter(deadline: .now() + 0.1) { [weak self] in
-            self?.keyboardFrame = ((notification as NSNotification).userInfo![UIResponder.keyboardFrameEndUserInfoKey] as! NSValue).cgRectValue
-            self?.prepareDrawTableResult()
-        }
+        guard keyboardIsShowing, let frame = notification.userInfo?[UIResponder.keyboardFrameEndUserInfoKey] as? NSValue else { return }
+        keyboardFrame = frame.cgRectValue
+        redrawSearchTableView()
     }
-    
+
     @objc open func typingDidStop() {
         self.userStoppedTypingHandler?()
     }
@@ -374,7 +399,7 @@ open class SearchTextField: UITextField {
         
         // Detect pauses while typing
         timer?.invalidate()
-        timer = Timer.scheduledTimer(timeInterval: typingStoppedDelay, target: self, selector: #selector(SearchTextField.typingDidStop), userInfo: self, repeats: false)
+        timer = Timer.scheduledTimer(timeInterval: typingStoppedDelay, target: self, selector: #selector(typingDidStop), userInfo: nil, repeats: false)
         
         if text!.isEmpty {
             clearResults()
@@ -385,13 +410,13 @@ open class SearchTextField: UITextField {
             self.placeholderLabel?.text = ""
         } else {
             filter(forceShowAll: forceNoFiltering)
-            prepareDrawTableResult()
         }
         
-        buildPlaceholderLabel()
+        if inlineMode { buildPlaceholderLabel() }
     }
     
     @objc open func textFieldDidBeginEditing() {
+        interactedWith = true
         if (startVisible || startVisibleWithoutInteraction) && text!.isEmpty {
             clearResults()
             filter(forceShowAll: true)
@@ -400,6 +425,8 @@ open class SearchTextField: UITextField {
     }
     
     @objc open func textFieldDidEndEditing() {
+        interactedWith = false
+        timer?.invalidate()
         clearResults()
         tableView?.reloadData()
         placeholderLabel?.attributedText = nil
@@ -423,36 +450,38 @@ open class SearchTextField: UITextField {
     }
     
     open func hideResultsList() {
-        if let tableFrame:CGRect = tableView?.frame {
-            let newFrame = CGRect(x: tableFrame.origin.x, y: tableFrame.origin.y, width: tableFrame.size.width, height: 0.0)
-            UIView.animate(withDuration: 0.2, animations: { [weak self] in
-                self?.tableView?.frame = newFrame
-            })
-            
-        }
+        interactedWith = false
+        removeResultsListViews()
     }
-    
+
     fileprivate func filter(forceShowAll addAll: Bool) {
-        clearResults()
+        filteredResults.removeAll(keepingCapacity: true)
         
-        if text!.count < minCharactersNumberToStartFiltering {
+        let query = text ?? ""
+        if query.count < minCharactersNumberToStartFiltering {
+            tableView?.reloadData()
+            removeResultsListViews()
             return
         }
         
-        for i in 0 ..< filterDataSource.count {
-            
-            let item = filterDataSource[i]
+        for item in filterDataSource {
             
             if !inlineMode {
                 // Find text in title and subtitle
-                let titleFilterRange = (item.title as NSString).range(of: text!, options: comparisonOptions)
-                let subtitleFilterRange = item.subtitle != nil ? (item.subtitle! as NSString).range(of: text!, options: comparisonOptions) : NSMakeRange(NSNotFound, 0)
+                let titleFilterRange = (item.title as NSString).range(of: query, options: comparisonOptions)
+                let subtitleFilterRange = item.subtitle != nil ? (item.subtitle! as NSString).range(of: query, options: comparisonOptions) : NSMakeRange(NSNotFound, 0)
                 
                 if titleFilterRange.location != NSNotFound || subtitleFilterRange.location != NSNotFound || addAll {
+                    if isLiquidGlassResultsList {
+                        filteredResults.append(item)
+                        continue
+                    }
                     item.attributedTitle = NSMutableAttributedString(string: item.title)
                     item.attributedSubtitle = NSMutableAttributedString(string: (item.subtitle != nil ? item.subtitle! : ""))
                     
-                    item.attributedTitle!.setAttributes(highlightAttributes, range: titleFilterRange)
+                    if titleFilterRange.location != NSNotFound {
+                        item.attributedTitle!.setAttributes(highlightAttributes, range: titleFilterRange)
+                    }
                     
                     if subtitleFilterRange.location != NSNotFound {
                         item.attributedSubtitle!.setAttributes(highlightAttributesForSubtitle(), range: subtitleFilterRange)
@@ -461,7 +490,7 @@ open class SearchTextField: UITextField {
                     filteredResults.append(item)
                 }
             } else {
-                var textToFilter = text!.lowercased()
+                var textToFilter = query.lowercased()
                 
                 if inlineMode, let filterAfter = startFilteringAfter {
                     if let suffixToFilter = textToFilter.components(separatedBy: filterAfter).last, (suffixToFilter != "" || startSuggestingImmediately == true), textToFilter != suffixToFilter {
@@ -486,15 +515,29 @@ open class SearchTextField: UITextField {
         
         if inlineMode {
             handleInlineFiltering()
+        } else {
+            redrawSearchTableView()
         }
     }
     
     // Clean filtered results
     fileprivate func clearResults() {
         filteredResults.removeAll()
-        tableView?.removeFromSuperview()
+        removeResultsListViews()
     }
-    
+
+    private func glassText(_ string: String, font: UIFont, color: UIColor) -> NSAttributedString {
+        let result = NSMutableAttributedString(string: string, attributes: [.font: font, .foregroundColor: color])
+        guard let query = text, !query.isEmpty else { return result }
+        let range = (string as NSString).range(of: query, options: comparisonOptions)
+        if range.location != NSNotFound {
+            var attributes = highlightAttributes
+            attributes[.font] = UIFont.systemFont(ofSize: font.pointSize, weight: .bold)
+            result.addAttributes(attributes, range: range)
+        }
+        return result
+    }
+
     // Look for Font attribute, and if it exists, adapt to the subtitle font size
     fileprivate func highlightAttributesForSubtitle() -> [NSAttributedString.Key: AnyObject] {
         var highlightAttributesForSubtitle = [NSAttributedString.Key: AnyObject]()
@@ -527,36 +570,11 @@ open class SearchTextField: UITextField {
         }
     }
     
-    // MARK: - Prepare for draw table result
-    
-    fileprivate func prepareDrawTableResult() {
-        guard let frame = self.superview?.convert(self.frame, to: UIApplication.shared.keyWindow) else { return }
-        if let keyboardFrame = keyboardFrame {
-            var newFrame = frame
-            newFrame.size.height += theme.cellHeight
-            
-            if keyboardFrame.intersects(newFrame) {
-                direction = .up
-            } else {
-                direction = .down
-            }
-            
-            redrawSearchTableView()
-        } else {
-            if self.center.y + theme.cellHeight > UIApplication.shared.keyWindow!.frame.size.height {
-                direction = .up
-            } else {
-                direction = .down
-            }
-        }
-    }
+
 }
 
 extension SearchTextField: UITableViewDelegate, UITableViewDataSource {
     public func tableView(_ tableView: UITableView, numberOfRowsInSection section: Int) -> Int {
-        tableView.isHidden = !interactedWith || (filteredResults.count == 0)
-        shadowView?.isHidden = !interactedWith || (filteredResults.count == 0)
-        
         if maxNumberOfResults > 0 {
             return min(filteredResults.count, maxNumberOfResults)
         } else {
@@ -565,6 +583,34 @@ extension SearchTextField: UITableViewDelegate, UITableViewDataSource {
     }
     
     public func tableView(_ tableView: UITableView, cellForRowAt indexPath: IndexPath) -> UITableViewCell {
+        if isLiquidGlassResultsList {
+            let reuseIdentifier = "GlassSearchResult"
+            let cell = tableView.dequeueReusableCell(withIdentifier: reuseIdentifier)
+                ?? UITableViewCell(style: .subtitle, reuseIdentifier: reuseIdentifier)
+            let item = filteredResults[indexPath.row]
+            var content = UIListContentConfiguration.subtitleCell()
+            let subtitleColor = traitCollection.accessibilityContrast == .high ? UIColor.label : UIColor.label.withAlphaComponent(0.82)
+            content.attributedText = glassText(item.title, font: liquidGlassTitleFont, color: .label)
+            content.secondaryAttributedText = item.subtitle.map { glassText($0, font: liquidGlassSubtitleFont, color: subtitleColor) }
+            content.textProperties.color = .label
+            content.secondaryTextProperties.color = subtitleColor
+            content.textProperties.font = liquidGlassTitleFont
+            content.secondaryTextProperties.font = liquidGlassSubtitleFont
+            content.textProperties.numberOfLines = 1
+            content.secondaryTextProperties.numberOfLines = 0
+            content.image = item.image
+            content.directionalLayoutMargins = NSDirectionalEdgeInsets(top: 7, leading: 16, bottom: 7, trailing: 16)
+            content.textToSecondaryTextVerticalPadding = 1
+            cell.contentConfiguration = content
+            cell.backgroundConfiguration = .clear()
+            cell.selectedBackgroundView = UIView()
+            cell.selectedBackgroundView?.backgroundColor = .tertiarySystemFill
+            cell.isAccessibilityElement = true
+            cell.accessibilityLabel = [item.title, item.subtitle].compactMap { $0 }.joined(separator: ", ")
+            cell.accessibilityTraits.insert(.button)
+            return cell
+        }
+
         var cell = tableView.dequeueReusableCell(withIdentifier: SearchTextField.cellIdentifier)
         
         if cell == nil {
@@ -592,7 +638,26 @@ extension SearchTextField: UITableViewDelegate, UITableViewDataSource {
     }
     
     public func tableView(_ tableView: UITableView, heightForRowAt indexPath: IndexPath) -> CGFloat {
-        return theme.cellHeight
+        guard isLiquidGlassResultsList else { return theme.cellHeight }
+
+        let item = filteredResults[indexPath.row]
+        let titleFont = liquidGlassTitleFont
+        let subtitleFont = liquidGlassSubtitleFont
+        let tableWidth = tableView.bounds.width > 0 ? tableView.bounds.width : bounds.width
+        var availableWidth = max(1, tableWidth - 32)
+        if item.image != nil {
+            availableWidth = max(1, availableWidth - 44)
+        }
+
+        let titleHeight = titleFont.lineHeight
+        let subtitleHeight = ((item.subtitle ?? "") as NSString).boundingRect(
+            with: CGSize(width: availableWidth, height: .greatestFiniteMagnitude),
+            options: [.usesLineFragmentOrigin, .usesFontLeading],
+            attributes: [.font: subtitleFont],
+            context: nil
+        ).height
+
+        return max(44, ceil(titleHeight + subtitleHeight + 16))
     }
     
     public func tableView(_ tableView: UITableView, didSelectRowAt indexPath: IndexPath) {
@@ -670,11 +735,3 @@ open class SearchTextFieldItem {
 }
 
 public typealias SearchTextFieldItemHandler = (_ filteredResults: [SearchTextFieldItem], _ index: Int) -> Void
-
-////////////////////////////////////////////////////////////////////////
-// Suggestions List Direction
-
-enum Direction {
-    case down
-    case up
-}

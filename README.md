@@ -20,24 +20,25 @@ Now you can make suggestions "inline", showing the first matched result as the p
 
 ## Requirements
 
-* iOS 9
+This branch requires iOS 26 or later.
 
 ## Installation
 
-SearchTextField is available through [CocoaPods](http://cocoapods.org). To install
-it, simply add the following line to your Podfile:
-
-```swift
-use_frameworks!
-
-pod "SearchTextField"
-```
-
-### Manual installation
-
-Just import SearchTextField.swift into your project
+In Xcode, add `https://github.com/taquitos/SearchTextField.git` as a package dependency. Select the `codex/glass-search-results` branch or a commit from that branch, then add the `SearchTextField` product to your target.
 
 ## Usage
+
+### Liquid Glass suggestions
+
+```swift
+import SearchTextField
+
+let searchField = GlassSearchField()
+searchField.textField.placeholder = "Destination airport"
+searchField.textField.filterItems([SearchTextFieldItem(title: "KPAO", subtitle: "Palo Alto")])
+```
+
+Pin the control at the top and constrain its width. Its intrinsic height grows to fit matches below the editable row and shrinks when the results close. A standalone `SearchTextField` uses the classic results list.
 
 ### You can use it in the simplest way...
 
